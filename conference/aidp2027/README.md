@@ -1,6 +1,6 @@
 # AIDP 2027 website draft
 
-This directory is a private planning template and is intentionally not linked from the published AIDP 2026 navigation. Every HTML page includes `noindex, nofollow`.
+This directory is a private planning template and is intentionally not linked from the published AIDP 2026 navigation. Every HTML page includes `noindex, nofollow`. The homepage also includes a restrained **Conference heritage** section linking to the completed AIDP 2026 website and Programme Booklet; preserve this evidence of prior conference delivery when expanding the draft.
 
 Before publication:
 
