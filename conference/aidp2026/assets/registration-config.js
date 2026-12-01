@@ -13,4 +13,5 @@
  */
 window.AIDP_REGISTRATION_CONFIG = {
   apiBase: "",
+  eventSlug: "aidp2026",
 };

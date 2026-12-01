@@ -1,8 +1,8 @@
-# Adapt server_name, TLS paths, and upstream before use.
+# Adapt server_name, TLS paths, upstream, event slug, and rate-limit zone before use.
 # This is an origin safeguard, not a replacement for Cloudflare/EdgeOne.
-limit_req_zone $binary_remote_addr zone=aidp2026_submit:10m rate=30r/m;
+limit_req_zone $binary_remote_addr zone=registration_submit:10m rate=30r/m;
 
-upstream aidp2026_registration {
+upstream registration_service {
     server 127.0.0.1:8787;
     keepalive 16;
 }
@@ -27,11 +27,12 @@ server {
     client_header_timeout 10s;
 
     # Never cache API or administrator responses.
+    # Replace aidp2026 with the configured EVENT_SLUG for a new edition.
     location /api/aidp2026/ {
-        limit_req zone=aidp2026_submit burst=10 nodelay;
+        limit_req zone=registration_submit burst=10 nodelay;
         limit_req_status 429;
 
-        proxy_pass http://aidp2026_registration;
+        proxy_pass http://registration_service;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
@@ -47,7 +48,7 @@ server {
     # Optional: serve the conference static pages from this same Node process.
     # Omit this block when the API is a subdomain and GitHub Pages serves HTML.
     location / {
-        proxy_pass http://aidp2026_registration;
+        proxy_pass http://registration_service;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;

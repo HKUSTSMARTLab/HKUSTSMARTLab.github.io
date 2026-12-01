@@ -1,4 +1,4 @@
-import { mkdirSync, chmodSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -41,6 +41,109 @@ const UPLOAD_SESSION_SCHEMA = `
     FOREIGN KEY (submission_id) REFERENCES submissions(id)
   ) STRICT;
 `;
+const EVENT_METADATA_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS event_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) STRICT;
+`;
+
+function verifyDirectoryMarker(path, eventSlug, referencePrefix) {
+  if (lstatSync(path).isSymbolicLink()) throw new Error("Registration event marker cannot be a symbolic link");
+  let marker;
+  try {
+    marker = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new Error("Registration event marker is invalid");
+  }
+  if (marker.eventSlug !== eventSlug || marker.referencePrefix !== referencePrefix) {
+    throw new Error(`Registration data directory belongs to ${marker.eventSlug || "another event"}; refusing to open it as ${eventSlug}`);
+  }
+}
+
+function prepareEventDirectory(dataDirectory, eventSlug, referencePrefix) {
+  mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(dataDirectory, 0o700);
+  const markerPath = join(dataDirectory, ".event-identity.json");
+  const markerExists = existsSync(markerPath);
+  if (markerExists) verifyDirectoryMarker(markerPath, eventSlug, referencePrefix);
+
+  const referencePattern = new RegExp(`^${referencePrefix}-[CP]-[0-9A-F]{12}$`, "u");
+  const databasePath = join(dataDirectory, "registrations.sqlite");
+  let submissionIds = [];
+  if (existsSync(databasePath)) {
+    const existing = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const hasMetadata = existing.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'event_metadata'").get();
+      if (hasMetadata) {
+        const metadata = Object.fromEntries(existing.prepare("SELECT key, value FROM event_metadata").all().map((row) => [row.key, row.value]));
+        if (metadata.event_slug !== eventSlug || metadata.reference_prefix !== referencePrefix) {
+          throw new Error(`Registration data directory belongs to ${metadata.event_slug || "another event"}; refusing to open it as ${eventSlug}`);
+        }
+      }
+      const hasSubmissions = existing.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'submissions'").get();
+      if (hasSubmissions) submissionIds = existing.prepare("SELECT id FROM submissions").all().map((row) => row.id);
+    } finally {
+      existing.close();
+    }
+  }
+  if (submissionIds.some((id) => !referencePattern.test(id))) {
+    throw new Error(`Registration data contains references outside ${referencePrefix}`);
+  }
+
+  const uploadsDirectory = join(dataDirectory, "uploads");
+  const uploadIds = existsSync(uploadsDirectory)
+    ? readdirSync(uploadsDirectory).filter((name) => name.endsWith(".pdf")).map((name) => name.slice(0, -4))
+    : [];
+  if (uploadIds.some((id) => !new RegExp(`^${referencePrefix}-P-[0-9A-F]{12}$`, "u").test(id))) {
+    throw new Error(`Upload directory contains a file outside ${referencePrefix}`);
+  }
+
+  if ((submissionIds.length > 0 || uploadIds.length > 0) && (eventSlug !== "aidp2026" || referencePrefix !== "AIDP26")) {
+    throw new Error("Unmarked legacy registration data can only be adopted as aidp2026 / AIDP26");
+  }
+
+  if (!markerExists) {
+    try {
+      writeFileSync(markerPath, `${JSON.stringify({ eventSlug, referencePrefix })}\n`, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+  verifyDirectoryMarker(markerPath, eventSlug, referencePrefix);
+}
+
+function bindEventIdentity(db, eventSlug, referencePrefix) {
+  db.exec(EVENT_METADATA_SCHEMA);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const expected = { event_slug: eventSlug, reference_prefix: referencePrefix };
+    const existing = Object.fromEntries(db.prepare("SELECT key, value FROM event_metadata").all().map((row) => [row.key, row.value]));
+    for (const [key, value] of Object.entries(expected)) {
+      if (existing[key] !== undefined && existing[key] !== value) {
+        throw new Error(`Registration data directory belongs to ${existing.event_slug || "another event"}; refusing to open it as ${eventSlug}`);
+      }
+    }
+    const submissions = db.prepare("SELECT id FROM submissions").all();
+    const referencePattern = new RegExp(`^${referencePrefix}-[CP]-[0-9A-F]{12}$`, "u");
+    if (submissions.some((row) => !referencePattern.test(row.id))) {
+      throw new Error(`Registration data contains references outside ${referencePrefix}`);
+    }
+    if (submissions.length > 0 && Object.keys(existing).length === 0 && (eventSlug !== "aidp2026" || referencePrefix !== "AIDP26")) {
+      throw new Error("Unmarked legacy registration data can only be adopted as aidp2026 / AIDP26");
+    }
+    const insert = db.prepare("INSERT OR IGNORE INTO event_metadata (key, value) VALUES (?, ?)");
+    for (const [key, value] of Object.entries(expected)) insert.run(key, value);
+    const confirmed = Object.fromEntries(db.prepare("SELECT key, value FROM event_metadata").all().map((row) => [row.key, row.value]));
+    if (confirmed.event_slug !== eventSlug || confirmed.reference_prefix !== referencePrefix) {
+      throw new Error(`Registration data directory belongs to ${confirmed.event_slug || "another event"}; refusing to open it as ${eventSlug}`);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
 
 function migrateSchema(db) {
   const version = db.prepare("PRAGMA user_version").get().user_version;
@@ -109,16 +212,17 @@ function publicRow(row) {
 }
 
 export class RegistrationStore {
-  constructor(dataDirectory) {
-    mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
-    chmodSync(dataDirectory, 0o700);
+  constructor(dataDirectory, { eventSlug = "aidp2026", referencePrefix = "AIDP26" } = {}) {
+    prepareEventDirectory(dataDirectory, eventSlug, referencePrefix);
     this.path = join(dataDirectory, "registrations.sqlite");
+    this.referencePrefix = referencePrefix;
     this.db = new DatabaseSync(this.path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;");
     migrateSchema(this.db);
     this.db.exec(SUBMISSIONS_SCHEMA);
     this.db.exec(IDEMPOTENCY_SCHEMA);
     this.db.exec(UPLOAD_SESSION_SCHEMA);
+    bindEventIdentity(this.db, eventSlug, referencePrefix);
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS submissions_created_idx ON submissions (created_at DESC);
       CREATE INDEX IF NOT EXISTS submissions_dedupe_idx ON submissions (kind, dedupe_key);
@@ -136,7 +240,7 @@ export class RegistrationStore {
   }
 
   create(kind, data, dedupeKey, idempotencyKey, requestHash) {
-    const prefix = kind === "conference" ? "AIDP26-C" : "AIDP26-P";
+    const prefix = kind === "conference" ? `${this.referencePrefix}-C` : `${this.referencePrefix}-P`;
     const id = `${prefix}-${randomBytes(6).toString("hex").toUpperCase()}`;
     const createdAt = new Date().toISOString();
     const details = Object.fromEntries(DETAIL_FIELDS[kind].map((field) => [field, data[field]]));

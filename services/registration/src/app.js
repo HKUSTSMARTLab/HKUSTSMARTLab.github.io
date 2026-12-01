@@ -130,16 +130,21 @@ function publicConfig(config, country) {
     else if (config.aliyun.enabled) preferredProvider = "aliyun";
   }
   return {
-    service: "aidp2026",
+    service: config.eventSlug,
+    event: {
+      slug: config.eventSlug,
+      name: config.eventName,
+    },
     retentionDays: config.retentionDays,
     registration: {
       open: conferenceOpen,
       deadline: config.conferenceDeadline?.iso || null,
+      dates: config.conferenceDates,
     },
     posters: {
       open: posterOpen,
       deadline: config.posterDeadline?.iso || null,
-      acceptanceNotification: "2026-11-20",
+      acceptanceNotification: config.acceptanceNotification,
       maxPdfBytes: config.pdfMaxBytes,
     },
     captcha: {
@@ -171,11 +176,11 @@ function csvCell(value) {
   return `"${text.replace(/"/gu, '""')}"`;
 }
 
-function sendCsv(request, response, rows) {
+function sendCsv(request, response, rows, eventSlug) {
   const columns = ["id", "kind", "createdAt", "fullName", "email", "affiliation", "duplicateCount", "role", "dates", "title", "authors", "abstract", "topic", "uploadStatus", "pdfFileName", "pdfSize", "pdfSha256"];
   response.writeHead(200, {
     "Content-Type": "text/csv; charset=utf-8",
-    "Content-Disposition": "attachment; filename=aidp2026-submissions.csv",
+    "Content-Disposition": `attachment; filename=${eventSlug}-submissions.csv`,
     "Cache-Control": "no-store",
   });
   if (request.method === "HEAD") return response.end();
@@ -184,7 +189,7 @@ function sendCsv(request, response, rows) {
   response.end();
 }
 
-function serveStatic(request, response, url, staticDirectory) {
+function serveStatic(request, response, url, staticDirectory, staticSitePath) {
   if (!["GET", "HEAD"].includes(request.method)) throw new HttpError(405, "METHOD_NOT_ALLOWED", "Method not allowed.");
   let pathname;
   try {
@@ -197,10 +202,11 @@ function serveStatic(request, response, url, staticDirectory) {
   }
 
   let relative = pathname;
-  if (relative === "/" || relative === "/conference/aidp2026" || relative === "/conference/aidp2026/") {
+  const publicPrefix = `/${staticSitePath}`;
+  if (relative === "/" || relative === publicPrefix || relative === `${publicPrefix}/`) {
     relative = "index.html";
   } else {
-    relative = relative.replace(/^\/conference\/aidp2026\/?/u, "").replace(/^\/+/, "");
+    relative = relative.startsWith(`${publicPrefix}/`) ? relative.slice(publicPrefix.length + 1) : relative.replace(/^\/+/, "");
   }
   const staticRoot = realpathSync(staticDirectory);
   const filePath = resolve(staticRoot, relative);
@@ -231,8 +237,12 @@ function serveStatic(request, response, url, staticDirectory) {
 }
 
 export function createRegistrationService({ config, dataDirectory, staticDirectory, verifyCaptcha }) {
-  const store = new RegistrationStore(dataDirectory);
-  const files = new PosterFileStorage(dataDirectory);
+  const apiPrefix = `/api/${config.eventSlug}`;
+  const escapedReferencePrefix = config.referencePrefix.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const submissionIdSource = `${escapedReferencePrefix}-[CP]-[0-9A-F]{12}`;
+  const posterIdSource = `${escapedReferencePrefix}-P-[0-9A-F]{12}`;
+  const store = new RegistrationStore(dataDirectory, { eventSlug: config.eventSlug, referencePrefix: config.referencePrefix });
+  const files = new PosterFileStorage(dataDirectory, { referencePrefix: config.referencePrefix });
   const limiter = new RateLimiter(config.rateLimit);
   const activeUploads = new Set();
   const verify = verifyCaptcha || createCaptchaVerifier(config);
@@ -240,7 +250,7 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
     const expired = store.expiredSubmissionIds(config.retentionDays);
     store.purgeOlderThan(config.retentionDays);
     for (const id of expired) {
-      if (!id.startsWith("AIDP26-P-")) continue;
+      if (!id.startsWith(`${config.referencePrefix}-P-`)) continue;
       try {
         files.remove(id);
       } catch (error) {
@@ -268,16 +278,16 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
 
     try {
       const url = new URL(request.url, "http://localhost");
-      const isApi = url.pathname.startsWith("/api/aidp2026/");
+      const isApi = url.pathname.startsWith(`${apiPrefix}/`);
       if (!isApi) {
         if (!config.serveStatic || !staticDirectory) throw new HttpError(404, "NOT_FOUND", "Not found.");
-        serveStatic(request, response, url, staticDirectory);
+        serveStatic(request, response, url, staticDirectory, config.staticSitePath);
         return;
       }
 
       const ip = clientIp(request, config.trustProxy, config.trustedProxyIps);
       limiter.check(`${ip}:api`, { limit: config.rateLimit.apiPerWindow, windowMs: config.rateLimit.windowMs });
-      const adminRoute = url.pathname.startsWith("/api/aidp2026/admin/");
+      const adminRoute = url.pathname.startsWith(`${apiPrefix}/admin/`);
       if (adminRoute && request.headers.origin) {
         throw new HttpError(403, "ADMIN_CORS_DISABLED", "Administrator APIs do not allow browser cross-origin requests.");
       }
@@ -293,18 +303,18 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
         return;
       }
 
-      if (url.pathname === "/api/aidp2026/health" && ["GET", "HEAD"].includes(request.method)) {
-        sendJson(request, response, 200, { ok: true, service: "aidp2026" });
+      if (url.pathname === `${apiPrefix}/health` && ["GET", "HEAD"].includes(request.method)) {
+        sendJson(request, response, 200, { ok: true, service: config.eventSlug, event: config.eventName });
         return;
       }
-      if (url.pathname === "/api/aidp2026/config" && ["GET", "HEAD"].includes(request.method)) {
+      if (url.pathname === `${apiPrefix}/config` && ["GET", "HEAD"].includes(request.method)) {
         response.setHeader("Vary", "Origin, CF-IPCountry, EO-Client-IPCountry");
         const country = config.geo.provider === "apnic" ? (allocatedCountry(ip) || "ZZ") : edgeCountry(request, config);
         sendJson(request, response, 200, publicConfig(config, country));
         return;
       }
 
-      const submissionMatch = url.pathname.match(/^\/api\/aidp2026\/(registrations|posters)$/u);
+      const submissionMatch = url.pathname.match(new RegExp(`^${apiPrefix}/(registrations|posters)$`, "u"));
       if (submissionMatch && request.method === "POST") {
         const kind = parseKind(submissionMatch[1]);
         if (!isOpen(config, kind)) throw new HttpError(410, "SUBMISSIONS_CLOSED", "This submission channel is closed.");
@@ -313,13 +323,13 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
           windowMs: config.rateLimit.submitWindowMs,
         });
         const body = await readJson(request, config.bodyLimit);
-        const validated = validateSubmission(kind, body, { pdfMaxBytes: config.pdfMaxBytes });
+        const validated = validateSubmission(kind, body, { pdfMaxBytes: config.pdfMaxBytes, conferenceDates: config.conferenceDates });
         const key = idempotencyKey(request);
         const previous = store.findIdempotency(kind, key, validated.requestHash);
         if (previous?.conflict) throw new HttpError(409, "IDEMPOTENCY_CONFLICT", "This idempotency key was used for a different submission.");
         const debugBypass = config.debugAdminEnabled && config.debugCaptchaBypass && !config.production && config.trustProxy === 0
           && isLoopback(request) && isAdmin(request, config.adminToken) && request.headers["x-admin-debug"] === "bypass-captcha";
-        if (!previous && !debugBypass) await verify(body.captcha, ip, `aidp2026-${kind}`);
+        if (!previous && !debugBypass) await verify(body.captcha, ip, `${config.eventSlug}-${kind}`);
 
         const result = previous || store.create(kind, validated.data, validated.dedupeKey, key, validated.requestHash);
         if (result.conflict) throw new HttpError(409, "IDEMPOTENCY_CONFLICT", "This idempotency key was used for a different submission.");
@@ -346,7 +356,7 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
             replay: Boolean(result.replay),
             uploadRequired: true,
             upload: {
-              url: `/api/aidp2026/posters/${result.reference}/pdf`,
+              url: `${apiPrefix}/posters/${result.reference}/pdf`,
               token: upload.token,
               expiresAt,
               maxBytes: config.pdfMaxBytes,
@@ -364,7 +374,7 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
         return;
       }
 
-      const uploadMatch = url.pathname.match(/^\/api\/aidp2026\/posters\/(AIDP26-P-[0-9A-F]{12})\/pdf$/u);
+      const uploadMatch = url.pathname.match(new RegExp(`^${apiPrefix}/posters/(${posterIdSource})/pdf$`, "u"));
       if (uploadMatch && request.method === "POST") {
         const id = uploadMatch[1];
         limiter.check(`${ip}:submit`, {
@@ -439,11 +449,11 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
         }
       }
 
-      if (url.pathname.startsWith("/api/aidp2026/admin/")) {
+      if (url.pathname.startsWith(`${apiPrefix}/admin/`)) {
         limiter.check(`${ip}:admin`, { limit: 30, windowMs: 300000 });
         requireAdmin(request, config);
 
-        if (url.pathname === "/api/aidp2026/admin/debug") {
+        if (url.pathname === `${apiPrefix}/admin/debug`) {
           if (!config.debugAdminEnabled || !["GET", "HEAD"].includes(request.method)) throw new HttpError(404, "NOT_FOUND", "Not found.");
           sendJson(request, response, 200, {
             ok: true,
@@ -465,11 +475,11 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
           });
           return;
         }
-        const deleteMatch = url.pathname.match(/^\/api\/aidp2026\/admin\/submissions\/(AIDP26-[CP]-[0-9A-F]{12})$/u);
+        const deleteMatch = url.pathname.match(new RegExp(`^${apiPrefix}/admin/submissions/(${submissionIdSource})$`, "u"));
         if (deleteMatch && request.method === "DELETE") {
           const id = deleteMatch[1];
           if (!store.deleteSubmission(id)) throw new HttpError(404, "NOT_FOUND", "Submission not found.");
-          if (id.startsWith("AIDP26-P-")) {
+          if (id.startsWith(`${config.referencePrefix}-P-`)) {
             try {
               files.remove(id);
             } catch (error) {
@@ -479,7 +489,7 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
           sendJson(request, response, 200, { ok: true, deleted: id });
           return;
         }
-        const downloadMatch = url.pathname.match(/^\/api\/aidp2026\/admin\/submissions\/(AIDP26-P-[0-9A-F]{12})\/pdf$/u);
+        const downloadMatch = url.pathname.match(new RegExp(`^${apiPrefix}/admin/submissions/(${posterIdSource})/pdf$`, "u"));
         if (downloadMatch && ["GET", "HEAD"].includes(request.method)) {
           const id = downloadMatch[1];
           if (!store.posterFile(id)) throw new HttpError(404, "NOT_FOUND", "Not found.");
@@ -496,7 +506,7 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
           stream.pipe(response);
           return;
         }
-        if (url.pathname === "/api/aidp2026/admin/submissions" && ["GET", "HEAD"].includes(request.method)) {
+        if (url.pathname === `${apiPrefix}/admin/submissions` && ["GET", "HEAD"].includes(request.method)) {
           const kind = url.searchParams.has("kind") ? parseKind(url.searchParams.get("kind")) : undefined;
           if (url.searchParams.has("kind") && !kind) throw new HttpError(400, "INVALID_KIND", "Unknown submission kind.");
           const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
@@ -505,12 +515,12 @@ export function createRegistrationService({ config, dataDirectory, staticDirecto
           sendJson(request, response, 200, { ok: true, ...store.list({ kind, limit, offset }) });
           return;
         }
-        if (url.pathname === "/api/aidp2026/admin/export.csv" && ["GET", "HEAD"].includes(request.method)) {
+        if (url.pathname === `${apiPrefix}/admin/export.csv` && ["GET", "HEAD"].includes(request.method)) {
           const kind = url.searchParams.has("kind") ? parseKind(url.searchParams.get("kind")) : undefined;
           if (url.searchParams.has("kind") && !kind) throw new HttpError(400, "INVALID_KIND", "Unknown submission kind.");
           const rows = store.all(kind);
           console.info(`[${requestId}] Administrator CSV export: kind=${kind || "all"}, rows=${rows.length}`);
-          sendCsv(request, response, rows);
+          sendCsv(request, response, rows, config.eventSlug);
           return;
         }
       }

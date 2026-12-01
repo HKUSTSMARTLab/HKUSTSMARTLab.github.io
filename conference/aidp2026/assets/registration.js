@@ -7,6 +7,7 @@
 
   var serviceStatus = document.getElementById("registration-service-status");
   var browserConfig = window.AIDP_REGISTRATION_CONFIG || {};
+  var eventSlug = String(browserConfig.eventSlug || "aidp2026").replace(/^\/+|\/+$/gu, "");
   var isLocal = ["localhost", "127.0.0.1"].indexOf(window.location.hostname) !== -1;
   var apiBase = String(browserConfig.apiBase || "").replace(/\/+$/u, "");
   var localFallback = !apiBase && isLocal && window.location.port !== "8787" ? "http://127.0.0.1:8787" : "";
@@ -15,7 +16,7 @@
   var DEFAULT_MAX_PDF_BYTES = 5 * 1024 * 1024;
 
   function apiUrl(path) {
-    return apiBase + "/api/aidp2026/" + path;
+    return apiBase + "/api/" + eventSlug + "/" + path;
   }
 
   function randomUuid() {
@@ -302,7 +303,7 @@
       sitekey: this.config.captcha.turnstile.siteKey,
       theme: "light",
       size: "flexible",
-      action: "aidp2026-" + this.kind,
+      action: eventSlug + "-" + this.kind,
       callback: function (token) {
         if (!self.isCurrentChallenge(generation)) return;
         self.captcha = { provider: "turnstile", token: token };

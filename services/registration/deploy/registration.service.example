@@ -1,0 +1,34 @@
+[Unit]
+Description=Registration service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# REQUIRED: use a distinct unprivileged account for each edition, e.g. registration-aidp2027.
+User=registration-event
+WorkingDirectory=/home/amax/Public/HKUSTSMARTLab.github.io/services/registration
+Environment=NODE_ENV=production
+# REQUIRED: use a separately owned 0600 environment file outside the repository.
+Environment=ENV_FILE=/secure/persistent/path/aidp-edition/.env.production
+ExecStart=/usr/local/bin/node server.js
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# REQUIRED: replace this with the exact edition-specific DATA_DIR from the environment file.
+ReadWritePaths=/secure/persistent/path/aidp-edition
+MemoryMax=512M
+TasksMax=64
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -1,23 +1,54 @@
-# AIDP 2026 registration service
+# Registration service
 
-A deliberately small Node.js service for two independent workflows:
+A deliberately small, event-configurable Node.js service for two independent workflows:
 
 - conference attendance registration;
 - poster submission with one PDF upload (maximum 5 MiB, private organizer-only storage).
 
-It serves the existing static conference pages for local development and exposes a JSON API for a same-origin reverse proxy or a separate HTTPS API subdomain. SQLite stores submissions. There are no npm runtime dependencies.
+It serves the configured conference pages for local development and exposes a JSON API for a same-origin reverse proxy or a separate HTTPS API subdomain. SQLite stores submissions. There are no npm runtime dependencies.
+
+Each conference edition must use its own `EVENT_SLUG`, `EVENT_REFERENCE_PREFIX`, `STATIC_SITE_PATH`, `DATA_DIR`, and port. This keeps routes, references, uploads, and databases isolated while allowing one codebase to serve AIDP 2026, AIDP 2027, and later editions.
 
 ## 1. Run locally
 
 Requirements: Node.js 22.5 or newer (Node 24 LTS recommended for deployment).
 
 ```bash
-cd services/aidp2026-registration
+cd services/registration
 cp .env.example .env       # only if .env does not already exist
 npm start
 ```
 
 Open <http://127.0.0.1:8787/registration.html>. The service also serves the pages under `/conference/aidp2026/` for consistency with the repository layout.
+
+### Start a new edition
+
+Copy the environment template and set at least:
+
+```dotenv
+EVENT_SLUG=aidp2027
+EVENT_NAME=AIDP 2027
+EVENT_REFERENCE_PREFIX=AIDP27
+STATIC_SITE_PATH=conference/aidp2027
+CONFERENCE_DATES=2027-11-26,2027-11-27,2027-11-28
+DATA_DIR=/secure/persistent/path/aidp2027
+PORT=8788
+REGISTRATION_OPEN=false
+POSTER_OPEN=false
+```
+
+The browser config for that site must use the same slug:
+
+```js
+window.AIDP_REGISTRATION_CONFIG = {
+  apiBase: "",
+  eventSlug: "aidp2027",
+};
+```
+
+Keep registration closed until the dates, fields, CAPTCHA hostnames, storage, retention policy, and organizer workflow are approved. Never point a new edition at an earlier edition's `DATA_DIR`.
+
+Production also rejects empty/example administrator credentials, inconsistent event identities, public static roots outside `conference/{EVENT_SLUG}`, and data directories inside the repository/public tree. Run every edition under a distinct unprivileged Unix account, keep its 0600 environment file beside its external data directory, and grant the systemd unit write access only to that edition's `DATA_DIR`.
 
 For a project-local production start, keep `.env` for development and create `.env.production` beside it:
 
@@ -28,7 +59,7 @@ chmod 0600 .env.production
 NODE_ENV=production npm start
 ```
 
-With `NODE_ENV=production`, the server reads `.env.production`; otherwise it reads `.env`. The data directory remains `services/aidp2026-registration/data/` unless `DATA_DIR` is set. The production systemd unit follows the same project-local layout and does not copy code to another directory.
+With `NODE_ENV=production`, the server reads `.env.production`; otherwise it reads `.env`. The data directory remains `services/registration/data/` unless `DATA_DIR` is set. The production systemd unit follows the same project-local layout and does not copy code to another directory.
 
 The default `.env.example` uses Cloudflare's documented always-pass development keys. For automated tests of failure paths, use the failure keys from the official Turnstile documentation instead. Never use development keys in production.
 
@@ -47,29 +78,30 @@ Tests use a temporary database and mocked CAPTCHA responses; they do not call li
 ```js
 window.AIDP_REGISTRATION_CONFIG = {
   apiBase: "https://aidp2026-api.example.org",
+  eventSlug: "aidp2026",
 };
 ```
 
-- **Same-origin deployment (preferred):** leave `apiBase: ""` and proxy `/api/aidp2026/*` to Node.
+- **Same-origin deployment (preferred):** leave `apiBase: ""` and proxy `/api/{eventSlug}/*` to Node.
 - **GitHub Pages:** set the full HTTPS API origin. Add `https://hkustsmartlab.github.io` (and any custom site origin) to `ALLOWED_ORIGINS`.
 - **Local static server:** when the page runs on another localhost port, the browser automatically tries `http://127.0.0.1:8787`.
 
-Never put `TURNSTILE_SECRET_KEY`, Aliyun RAM credentials, or `ADMIN_API_TOKEN` in browser JavaScript. Turnstile's **site key** and Aliyun's public `prefix`/`SceneId` are safe to return from `/api/aidp2026/config`.
+Never put `TURNSTILE_SECRET_KEY`, Aliyun RAM credentials, or `ADMIN_API_TOKEN` in browser JavaScript. Turnstile's **site key** and Aliyun's public `prefix`/`SceneId` are safe to return from `/api/{eventSlug}/config`.
 
 ## 3. API
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/aidp2026/health` | Minimal liveness response |
-| GET | `/api/aidp2026/config` | Public deadlines and CAPTCHA site identifiers |
-| POST | `/api/aidp2026/registrations` | Conference registration |
-| POST | `/api/aidp2026/posters` | Validate poster metadata and create a short-lived PDF upload session |
-| POST | `/api/aidp2026/posters/{id}/pdf` | Raw PDF upload with `X-Upload-Token`; maximum 5 MiB |
-| GET | `/api/aidp2026/admin/submissions?kind=conference&limit=100&offset=0` | Paginated records; Bearer token required |
-| GET | `/api/aidp2026/admin/submissions/{id}/pdf` | Private PDF download; Bearer token required |
-| DELETE | `/api/aidp2026/admin/submissions/{id}` | Delete one record and its poster file; Bearer token required |
-| GET | `/api/aidp2026/admin/export.csv?kind=poster` | CSV export; Bearer token required |
-| GET | `/api/aidp2026/admin/debug` | Non-secret runtime diagnostics; Bearer token and debug switch required |
+| GET | `/api/{eventSlug}/health` | Minimal liveness response |
+| GET | `/api/{eventSlug}/config` | Public event identity, display dates, open state, and CAPTCHA identifiers |
+| POST | `/api/{eventSlug}/registrations` | Conference registration |
+| POST | `/api/{eventSlug}/posters` | Validate poster metadata and create a short-lived PDF upload session |
+| POST | `/api/{eventSlug}/posters/{id}/pdf` | Raw PDF upload with `X-Upload-Token`; maximum 5 MiB |
+| GET | `/api/{eventSlug}/admin/submissions?kind=conference&limit=100&offset=0` | Paginated records; Bearer token required |
+| GET | `/api/{eventSlug}/admin/submissions/{id}/pdf` | Private PDF download |
+| DELETE | `/api/{eventSlug}/admin/submissions/{id}` | Delete one record and its poster file |
+| GET | `/api/{eventSlug}/admin/export.csv?kind=poster` | CSV export |
+| GET | `/api/{eventSlug}/admin/debug` | Non-secret runtime diagnostics |
 
 Metadata POST requests require `Content-Type: application/json` and an `Idempotency-Key` UUID header. A successful retry with the same key and identical normalized data returns the original reference without consuming another CAPTCHA ticket. Reusing a key for different data returns `409 IDEMPOTENCY_CONFLICT`.
 
@@ -77,7 +109,9 @@ Poster submission has two stages. Metadata validation returns `202` and a 15-min
 
 PDFs are named by submission reference, stored with private permissions under `DATA_DIR/uploads`, and never served as public static files. Admin downloads require the Bearer token. Retention cleanup removes both database records and files, with orphan cleanup for interrupted uploads.
 
-The service returns a reference such as `AIDP26-C-…` or `AIDP26-P-…`. It does **not** send email. A completed poster response acknowledges receipt, not acceptance.
+The service returns references using `EVENT_REFERENCE_PREFIX`, for example `AIDP26-C-…` or `AIDP27-P-…`. `CONFERENCE_DATES` controls the accepted attendance dates, and `ACCEPTANCE_NOTIFICATION_DATE` supplies event-specific public metadata. It does **not** send email. A completed poster response acknowledges receipt, not acceptance.
+
+The database stores an immutable event slug and reference prefix. If a process is pointed at another edition's `DATA_DIR`, startup fails before serving any API or running retention cleanup. This is a safety boundary, not a substitute for using separate directories, credentials, ports, and backups.
 
 Because this minimal service does not verify email ownership, it does not let the first submission permanently reserve an email address or reveal whether that address is already registered. Repeat conference/poster candidates are accepted and marked with `duplicateCount` for administrator reconciliation. This prevents email squatting and attendee-status enumeration; idempotency keys still prevent accidental network/button retries. Organizers must review flagged records and confirm ownership operationally when necessary. Add a signed email-confirmation workflow before enabling hard uniqueness in a larger system.
 
@@ -209,7 +243,7 @@ The CAPTCHA keys in `.env` do not authorize changes to either provider's DDoS se
 - Use HTTPS end-to-end and a supported Node LTS release.
 - Put `DATA_DIR` on persistent storage owned by the service account with mode `0700`; the database file is set to `0600`.
 - Back up SQLite and `DATA_DIR/uploads` safely and test restores. Do not place either below the static web root. Encrypt the host volume and backups.
-- Control submissions manually with `REGISTRATION_OPEN` and `POSTER_OPEN`. Both default to `true`; set either to `false` and restart the service to close only that channel. `CONFERENCE_DEADLINE` and `POSTER_DEADLINE` remain in the public configuration for display purposes only and never close submissions automatically.
+- Control submissions manually with `REGISTRATION_OPEN` and `POSTER_OPEN`. Both code defaults are `true`, but every production environment file must set them explicitly; set either to `false` and restart the service to close only that channel. `CONFERENCE_DEADLINE` and `POSTER_DEADLINE` remain in the public configuration for display purposes only and never close submissions automatically.
 - Keep the static `services/` directory excluded from Jekyll. The repository `_config.yml` already does this; `.env` and `data/` are also git-ignored.
 - Do not collect patient-identifiable data in poster PDFs. Agree on a privacy contact, correction/deletion workflow, and the default 180-day `RETENTION_DAYS` policy before launch; apply retention to exports and backups too.
 - Use the example Nginx and systemd units in `deploy/` as starting points, then adapt hostnames, paths, certificates, and firewall policy.

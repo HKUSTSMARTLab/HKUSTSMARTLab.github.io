@@ -1,4 +1,4 @@
-# AIDP 2026 报名服务上线指南
+# 报名服务上线指南（多届复用）
 
 本文按“现有静态网站 + 独立 HTTPS API”部署。不要把报名数据库放到 Jekyll/GitHub Pages 目录，也不要把任何 secret 写入前端或 Git。
 
@@ -15,7 +15,7 @@
                          ↓
               127.0.0.1:8787 Node 服务
                          ↓
-             /home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration/data
+             /home/amax/registration-data/aidp2026
 ```
 
 - 静态页继续使用仓库现有发布流程。`main` 分支的 GitHub Action 会在 Lab Server 上执行 `git pull` 和 `bundle exec jekyll build`。
@@ -35,19 +35,25 @@
 
 Cloudflare 使用 `CF-IPCountry`，EdgeOne 使用 `EO-Client-IPCountry`。Node 只接受 `TRUST_PROXY_IPS` 指定的直接代理节点所传递的地区头。地区信息只用于本次 `/config` 响应，不写入数据库。IP 地理位置是估计值，因此保留下拉框手动切换。
 
-## 3. 准备项目内运行目录
+## 3. 一次性目录与 unit 迁移
+
+仓库已将旧目录 `services/aidp2026-registration/` 一次性迁移为 `services/registration/`，旧 unit `aidp2026-registration.service` 也已替换为 `registration.service`。当前 2026 SQLite、uploads、备份和环境文件都位于新目录；不要再次执行 `mv`。
+
+其他现有部署升级时必须先停止旧 unit，再移动被 Git 忽略的 `.env*`、`data/` 和 `uploads/`，修改 `DATA_DIR`，安装新 unit，核对 SQLite 记录数、PDF 数和 `event_metadata` 后再删除旧 unit。每届使用独立的无登录 Unix 用户和外部 0600 环境文件。新 unit 默认保持 disabled；确认配置和备份后才允许启动。
+
+## 4. 准备项目内运行目录
 
 这个服务规模很小，不需要把代码、配置和数据拆到 `/opt`、`/etc`、`/var/lib`。全部保留在当前项目中：
 
-- 代码：`services/aidp2026-registration/`
-- 正式配置：`services/aidp2026-registration/.env.production`
-- SQLite 和 PDF：`services/aidp2026-registration/data/`
+- 代码：`services/registration/`
+- 正式配置：`services/registration/.env.production`
+- SQLite 和 PDF：`services/registration/data/`
 - 日志：systemd journal
 
 先验证测试：
 
 ```bash
-cd /home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration
+cd /home/amax/Public/HKUSTSMARTLab.github.io/services/registration
 node --version
 npm test
 ```
@@ -55,7 +61,7 @@ npm test
 创建项目内数据目录，并从当前本机配置复制一份正式配置模板：
 
 ```bash
-cd /home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration
+cd /home/amax/Public/HKUSTSMARTLab.github.io/services/registration
 mkdir -p data
 chmod 0700 data
 cp .env .env.production
@@ -64,7 +70,7 @@ chmod 0600 .env.production
 
 `.env` 继续用于开发；`.env.production` 用于正式运行。二者均已由 `.gitignore` 排除。
 
-## 4. 配置生产环境变量
+## 5. 配置生产环境变量
 
 生成独立管理员令牌：
 
@@ -79,11 +85,17 @@ NODE_ENV=production
 HOST=127.0.0.1
 PORT=8787
 SERVE_STATIC=false
-DATA_DIR=/home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration/data
+DATA_DIR=/home/amax/registration-data/aidp2026
+
+EVENT_SLUG=aidp2026
+EVENT_NAME=AIDP 2026
+EVENT_REFERENCE_PREFIX=AIDP26
+STATIC_SITE_PATH=conference/aidp2026
+CONFERENCE_DATES=2026-11-27,2026-11-28,2026-11-29
 
 # 管理员手动开关；日期仅用于展示，不会自动关闭提交。修改开关后重启服务。
 REGISTRATION_OPEN=false
-POSTER_OPEN=true
+POSTER_OPEN=false
 POSTER_DEADLINE=2026-11-18T23:59:59+08:00
 RETENTION_DAYS=180
 PDF_MAX_BYTES=5242880
@@ -138,21 +150,22 @@ chmod 0700 data
 
 设置 `NODE_ENV=production` 后，服务会自动读取 `.env.production`；开发模式仍读取 `.env`。
 
-## 5. 启动 Node 常驻服务
+## 6. 启动 Node 常驻服务
 
 项目内单元文件直接以当前仓库路径运行，不复制代码。先确认单元中的 `User=` 与项目目录所有者一致；当前这台机器可使用：
 
 ```bash
-stat -c '%U' /home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration
+stat -c '%U' /home/amax/Public/HKUSTSMARTLab.github.io/services/registration
 ```
 
 安装并启动 systemd 单元：
 
 ```bash
-sudo cp deploy/aidp2026-registration.service.example /etc/systemd/system/aidp2026-registration.service
+sudo cp deploy/registration.service.example /etc/systemd/system/registration.service
+# 启动前必须把 unit 中的 ReadWritePaths 占位符替换为本届 DATA_DIR；否则 ProtectSystem=strict 会阻止 SQLite 和 uploads 写入。
 sudo systemctl daemon-reload
-sudo systemctl enable --now aidp2026-registration
-systemctl status aidp2026-registration
+sudo systemctl enable --now registration
+systemctl status registration
 ```
 
 检查本地 API：
@@ -165,18 +178,18 @@ curl http://127.0.0.1:8787/api/aidp2026/config
 日志：
 
 ```bash
-journalctl -u aidp2026-registration -n 100 --no-pager
+journalctl -u registration -n 100 --no-pager
 ```
 
-systemd 直接运行当前仓库内的 `server.js` 和 `src/`。以后修改 `services/aidp2026-registration` 后，GitHub Action 拉取代码，再执行：
+systemd 直接运行当前仓库内的 `server.js` 和 `src/`。以后修改 `services/registration` 后，GitHub Action 拉取代码，再执行：
 
 ```bash
-sudo systemctl restart aidp2026-registration
+sudo systemctl restart registration
 ```
 
 纯静态 HTML/CSS/JS 更新仍走现有 Jekyll 发布流程。
 
-## 6. 配置 Nginx 和 HTTPS
+## 7. 配置 Nginx 和 HTTPS
 
 仓库提供：
 
@@ -201,7 +214,7 @@ sudo systemctl restart aidp2026-registration
 
 示例配置让 Nginx 只信任 Cloudflare 公布的网段，使用 `CF-Connecting-IP` 还原访客 IP，再把清洗后的单一 IP 传给 Node。Cloudflare 网段应定期从 <https://www.cloudflare.com/ips/> 更新。
 
-## 7. 配置 Cloudflare
+## 8. 配置 Cloudflare
 
 在**拥有 API 子域名的 zone**中：
 
@@ -215,7 +228,7 @@ sudo systemctl restart aidp2026-registration
 
 Cloudflare 的 Turnstile site key/secret key 不是 zone API token，不能用它们自动修改 DNS、WAF 或 DDoS 设置。
 
-## 8. 配置并发布前端
+## 9. 配置并发布前端
 
 编辑 `conference/aidp2026/assets/registration-config.js`：
 
@@ -232,7 +245,7 @@ window.AIDP_REGISTRATION_CONFIG = {
 - `ALLOWED_ORIGINS` 必须包含当前静态页的真实 origin。
 - 提交并推送 `main` 后，现有 Action 会发布静态页；API 需已先按前述步骤运行。
 
-## 9. 上线验收
+## 10. 上线验收
 
 ### 地区选择（源站本地测试）
 
@@ -261,12 +274,12 @@ curl -H 'CF-IPCountry: HK' http://127.0.0.1:8787/api/aidp2026/config
 
 腾讯滑块在无头浏览器中可能触发 403 风控，因此不能把自动化加载成功当作真实票据验收；必须用正式域名和真实浏览器完成一次。
 
-## 10. 收集和清理报名数据
+## 11. 收集和清理报名数据
 
 以下命令在服务器本机执行，令牌从受保护的 `.env` 读取，不要把它写进命令历史或脚本输出。
 
 ```bash
-cd /home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration
+cd /home/amax/Public/HKUSTSMARTLab.github.io/services/registration
 export ADMIN_API_TOKEN="$(sed -n 's/^ADMIN_API_TOKEN=//p' .env)"
 ```
 
@@ -318,13 +331,13 @@ curl -sS -X DELETE \
 原始数据库和 PDF 分别位于：
 
 ```text
-services/aidp2026-registration/data/registrations.sqlite
-services/aidp2026-registration/data/uploads/
+services/registration/data/registrations.sqlite
+services/registration/data/uploads/
 ```
 
 正式使用时不要直接手工编辑 SQLite。先通过管理员 API 导出或删除；需要备份时使用 SQLite 感知的一致备份方式。
 
-## 11. 腾讯 EdgeOne 替代方案
+## 12. 腾讯 EdgeOne 替代方案
 
 若主要用户在中国大陆，也可把自有静态域名和 API 域名接入 EdgeOne：
 
@@ -341,9 +354,9 @@ services/aidp2026-registration/data/uploads/
 5. EdgeOne 文档目前说明国家解析暂不支持 IPv6；未获得地区时使用回退并允许手动切换。
 6. 中国大陆加速可能涉及 ICP 备案，需在上线前确认。
 
-## 12. 运维要求
+## 13. 运维要求
 
-- 备份 `/home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration/data/registrations.sqlite`、WAL 和 `/home/amax/Public/HKUSTSMARTLab.github.io/services/aidp2026-registration/data/uploads/` 中的 PDF，并定期做恢复演练；优先使用 SQLite 感知的备份方式。
+- 备份 `/home/amax/registration-data/aidp2026/registrations.sqlite`、WAL 和 `/home/amax/registration-data/aidp2026/uploads/` 中的 PDF，并定期做恢复演练；优先使用 SQLite 感知的备份方式。
 - 主机磁盘和备份都应加密。默认 180 天只清理在线数据库，管理员导出和历史备份需按同一隐私政策另行清理。
 - 管理员导出包含个人数据，下载后限制访问并按期删除。
 - 更新 API 代码后运行 `npm test` 和 `systemctl restart`；更新静态页后检查浏览器缓存中的 `registration-config.js` 是否为最新版本。

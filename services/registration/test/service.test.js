@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -22,13 +22,21 @@ test("local APNIC routing recognizes mainland IPv4 and IPv6 without browser lang
   assert.equal(allocatedCountry("127.0.0.1"), null);
 });
 
-const ADMIN_TOKEN = "test-admin-token-that-is-long-and-random-1234567890";
+const ADMIN_TOKEN = "6fa56e452e4d4ca5be77603de17f8f92e05f396f79f44fb59d567341c240ee82";
 const TEST_PDF = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
 const staticDirectory = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../../conference/aidp2026");
 
 function configuration(overrides = {}) {
   return loadConfig({
     NODE_ENV: "test",
+    EVENT_SLUG: "aidp2026",
+    EVENT_NAME: "AIDP 2026",
+    EVENT_REFERENCE_PREFIX: "AIDP26",
+    STATIC_SITE_PATH: "conference/aidp2026",
+    DATA_DIR: "/tmp/aidp-registration-test-data",
+    SERVE_STATIC: "false",
+    REGISTRATION_OPEN: "true",
+    POSTER_OPEN: "true",
     TURNSTILE_ENABLED: "true",
     TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
     TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA",
@@ -95,8 +103,8 @@ function poster(overrides = {}) {
   };
 }
 
-async function submit(base, type, body, { key = randomUUID(), headers = {} } = {}) {
-  return fetch(`${base}/api/aidp2026/${type}`, {
+async function submit(base, type, body, { key = randomUUID(), headers = {}, slug = "aidp2026" } = {}) {
+  return fetch(`${base}/api/${slug}/${type}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -129,14 +137,159 @@ test("public config exposes only public CAPTCHA identifiers", async (t) => {
   const response = await fetch(`${base}/api/aidp2026/config`);
   assert.equal(response.status, 200);
   const body = await response.json();
+  assert.equal(body.service, "aidp2026");
+  assert.deepEqual(body.event, { slug: "aidp2026", name: "AIDP 2026" });
   assert.equal(body.registration.open, true);
   assert.equal(body.registration.deadline, "2026-11-27T06:00:00.000Z");
+  assert.deepEqual(body.registration.dates, ["2026-11-27", "2026-11-28", "2026-11-29"]);
   assert.equal(body.posters.open, true);
+  assert.equal(body.posters.acceptanceNotification, "2026-11-20");
   assert.equal(body.posters.maxPdfBytes, 5 * 1024 * 1024);
   assert.equal(body.retentionDays, 180);
   assert.equal(body.captcha.turnstile.siteKey, "1x00000000000000000000AA");
   assert.ok(!JSON.stringify(body).includes("1x0000000000000000000000000000000AA"));
   assert.ok(!JSON.stringify(body).includes(ADMIN_TOKEN));
+});
+
+test("event configuration isolates routes, references, and upload URLs", async (t) => {
+  const { base } = await fixture(t, {
+    env: {
+      EVENT_SLUG: "aidp2027",
+      EVENT_NAME: "AIDP 2027",
+      EVENT_REFERENCE_PREFIX: "AIDP27",
+      STATIC_SITE_PATH: "conference/aidp2027",
+      CONFERENCE_DATES: "2027-11-26,2027-11-27,2027-11-28",
+      CONFERENCE_DEADLINE: "2027-11-26T23:59:59+08:00",
+      POSTER_DEADLINE: "2027-11-15T23:59:59+08:00",
+      ACCEPTANCE_NOTIFICATION_DATE: "2027-11-18",
+    },
+  });
+
+  const oldConfig = await fetch(`${base}/api/aidp2026/config`);
+  assert.equal(oldConfig.status, 404);
+
+  const configResponse = await fetch(`${base}/api/aidp2027/config`);
+  assert.equal(configResponse.status, 200);
+  const config = await configResponse.json();
+  assert.equal(config.service, "aidp2027");
+  assert.deepEqual(config.event, { slug: "aidp2027", name: "AIDP 2027" });
+  assert.equal(config.registration.deadline, "2027-11-26T15:59:59.000Z");
+  assert.deepEqual(config.registration.dates, ["2027-11-26", "2027-11-27", "2027-11-28"]);
+  assert.equal(config.posters.deadline, "2027-11-15T15:59:59.000Z");
+  assert.equal(config.posters.acceptanceNotification, "2027-11-18");
+
+  const conferenceResponse = await submit(base, "registrations", conference({ dates: ["2027-11-27"] }), { slug: "aidp2027" });
+  assert.equal(conferenceResponse.status, 201);
+  assert.match((await conferenceResponse.json()).reference, /^AIDP27-C-[0-9A-F]{12}$/u);
+
+  const posterResponse = await submit(base, "posters", poster(), { slug: "aidp2027" });
+  assert.equal(posterResponse.status, 202);
+  const initialization = await posterResponse.json();
+  assert.match(initialization.reference, /^AIDP27-P-[0-9A-F]{12}$/u);
+  assert.match(initialization.upload.url, /^\/api\/aidp2027\/posters\/AIDP27-P-/u);
+  const uploaded = await uploadPdf(base, initialization);
+  assert.equal(uploaded.status, 201);
+});
+
+test("event identity prevents sharing one data directory across editions", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "aidp-event-isolation-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const first = new RegistrationStore(directory, { eventSlug: "aidp2026", referencePrefix: "AIDP26" });
+  first.close();
+  assert.throws(
+    () => new RegistrationStore(directory, { eventSlug: "aidp2027", referencePrefix: "AIDP27" }),
+    /refusing to open it as aidp2027/u,
+  );
+});
+
+test("event configuration rejects inconsistent edition identity", () => {
+  assert.throws(
+    () => configuration({ EVENT_SLUG: "aidp2027", EVENT_REFERENCE_PREFIX: "AIDP26", STATIC_SITE_PATH: "conference/aidp2027", REGISTRATION_OPEN: "false" }),
+    /Event identity mismatch/u,
+  );
+});
+
+test("production requires canonical AIDP event slugs", () => {
+  assert.throws(
+    () => configuration({ NODE_ENV: "production", EVENT_SLUG: "aidp-2027" }),
+    /EVENT_SLUG must match aidpYYYY/u,
+  );
+});
+
+test("event configuration rejects impossible calendar dates", () => {
+  assert.throws(
+    () => configuration({ EVENT_SLUG: "aidp2027", EVENT_NAME: "AIDP 2027", EVENT_REFERENCE_PREFIX: "AIDP27", STATIC_SITE_PATH: "conference/aidp2027", CONFERENCE_DATES: "2027-02-30", REGISTRATION_OPEN: "true" }),
+    /CONFERENCE_DATES/u,
+  );
+  assert.throws(
+    () => configuration({ ACCEPTANCE_NOTIFICATION_DATE: "2027-02-30" }),
+    /ACCEPTANCE_NOTIFICATION_DATE/u,
+  );
+  assert.throws(
+    () => configuration({ CONFERENCE_DEADLINE: "2027-02-30T12:00:00+08:00" }),
+    /CONFERENCE_DEADLINE/u,
+  );
+  assert.throws(
+    () => configuration({ POSTER_DEADLINE: "2027-04-31T23:59:59+08:00" }),
+    /POSTER_DEADLINE/u,
+  );
+});
+
+test("event configuration rejects unsorted conference dates", () => {
+  assert.throws(
+    () => configuration({ CONFERENCE_DATES: "2026-11-28,2026-11-27" }),
+    /ascending order/u,
+  );
+});
+
+test("event configuration rejects inconsistent milestone ordering", () => {
+  assert.throws(
+    () => configuration({ POSTER_DEADLINE: "2026-11-21T23:59:59+08:00", ACCEPTANCE_NOTIFICATION_DATE: "2026-11-20" }),
+    /POSTER_DEADLINE must not be after/u,
+  );
+  assert.throws(
+    () => configuration({ ACCEPTANCE_NOTIFICATION_DATE: "2026-11-30" }),
+    /ACCEPTANCE_NOTIFICATION_DATE must not be after/u,
+  );
+});
+
+test("non-legacy events cannot claim an unmarked legacy database", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "aidp-unmarked-legacy-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const db = new DatabaseSync(join(directory, "registrations.sqlite"));
+  db.exec(`
+    CREATE TABLE submissions (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      affiliation TEXT NOT NULL,
+      details_json TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL
+    ) STRICT;
+  `);
+  db.prepare("INSERT INTO submissions VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "AIDP26-C-A1B2C3D4E5F7", "conference", new Date().toISOString(), "Legacy User", "legacy@example.org", "Legacy Lab", '{"role":"researcher","dates":["2026-11-28"]}', "legacy@example.org",
+  );
+  db.close();
+  assert.throws(
+    () => new RegistrationStore(directory, { eventSlug: "aidp2027", referencePrefix: "AIDP26" }),
+    /Unmarked legacy registration data can only be adopted/u,
+  );
+});
+
+test("wrong edition cannot poison a marker for an empty tagged database", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "aidp-empty-tagged-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const first = new RegistrationStore(directory, { eventSlug: "aidp2026", referencePrefix: "AIDP26" });
+  first.close();
+  rmSync(join(directory, ".event-identity.json"));
+  assert.throws(
+    () => new RegistrationStore(directory, { eventSlug: "aidp2027", referencePrefix: "AIDP27" }),
+    /refusing to open it as aidp2027/u,
+  );
+  assert.equal(existsSync(join(directory, ".event-identity.json")), false);
 });
 
 test("conference registration accepts and flags duplicates for reconciliation", async (t) => {
@@ -440,15 +593,15 @@ test("manual poster closure rejects posters while registration remains open", as
 test("past display deadlines do not auto-close either submission channel", async (t) => {
   const { base, calls } = await fixture(t, {
     env: {
-      CONFERENCE_DEADLINE: "2020-01-01T00:00:00Z",
-      POSTER_DEADLINE: "2020-01-01T00:00:00Z",
+      CONFERENCE_DEADLINE: "2026-11-01T00:00:00Z",
+      POSTER_DEADLINE: "2026-10-01T00:00:00Z",
     },
   });
   const config = await (await fetch(`${base}/api/aidp2026/config`)).json();
   assert.equal(config.registration.open, true);
   assert.equal(config.posters.open, true);
-  assert.equal(config.registration.deadline, "2020-01-01T00:00:00.000Z");
-  assert.equal(config.posters.deadline, "2020-01-01T00:00:00.000Z");
+  assert.equal(config.registration.deadline, "2026-11-01T00:00:00.000Z");
+  assert.equal(config.posters.deadline, "2026-10-01T00:00:00.000Z");
 
   const conferenceResponse = await submit(base, "registrations", conference());
   assert.equal(conferenceResponse.status, 201);
@@ -462,7 +615,7 @@ test("local static serving links the conference homepage", async (t) => {
   const response = await fetch(`${base}/`);
   assert.equal(response.status, 200);
   assert.match(await response.text(), /AIDP 2026/u);
-  const missing = await fetch(`${base}/services/aidp2026-registration/.env`);
+  const missing = await fetch(`${base}/services/registration/.env`);
   assert.equal(missing.status, 404);
   const latex = await fetch(`${base}/docs/AIDP2026_Poster_Template_LaTeX.zip`, { method: "HEAD" });
   assert.equal(latex.status, 200);
@@ -633,9 +786,9 @@ test("version 1 database migration preserves records and removes hard uniqueness
   `);
   const createdAt = new Date().toISOString();
   legacy.prepare("INSERT INTO submissions VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
-    "AIDP26-C-LEGACY01", "conference", createdAt, "Legacy User", "ada@example.org", "Legacy Lab", '{"role":"researcher","dates":["2026-11-28"]}', "ada@example.org",
+    "AIDP26-C-A1B2C3D4E5F6", "conference", createdAt, "Legacy User", "ada@example.org", "Legacy Lab", '{"role":"researcher","dates":["2026-11-28"]}', "ada@example.org",
   );
-  legacy.prepare("INSERT INTO idempotency_keys VALUES (?, ?, ?, ?, ?)").run("conference", "old-key", "old-hash", "AIDP26-C-LEGACY01", createdAt);
+  legacy.prepare("INSERT INTO idempotency_keys VALUES (?, ?, ?, ?, ?)").run("conference", "old-key", "old-hash", "AIDP26-C-A1B2C3D4E5F6", createdAt);
   legacy.close();
 
   let store;
@@ -645,7 +798,7 @@ test("version 1 database migration preserves records and removes hard uniqueness
   });
   store = new RegistrationStore(directory);
   assert.equal(store.db.prepare("PRAGMA user_version").get().user_version, 2);
-  assert.deepEqual(store.findIdempotency("conference", "old-key", "old-hash"), { reference: "AIDP26-C-LEGACY01", replay: true });
+  assert.deepEqual(store.findIdempotency("conference", "old-key", "old-hash"), { reference: "AIDP26-C-A1B2C3D4E5F6", replay: true });
 
   const duplicate = store.create("conference", {
     fullName: "Legitimate Attendee",

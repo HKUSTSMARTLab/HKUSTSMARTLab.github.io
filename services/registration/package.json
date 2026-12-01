@@ -1,8 +1,8 @@
 {
-  "name": "aidp2026-registration-service",
+  "name": "registration",
   "version": "1.0.0",
   "private": true,
-  "description": "Minimal registration and poster submission service for AIDP 2026",
+  "description": "Reusable registration and poster submission service for conference editions",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"

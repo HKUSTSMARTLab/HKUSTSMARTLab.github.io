@@ -11,7 +11,6 @@ export class HttpError extends Error {
 }
 
 const ROLES = new Set(["student", "academic", "researcher", "clinical", "industry", "other"]);
-const DATES = ["2026-11-27", "2026-11-28", "2026-11-29"];
 const TOPICS = new Set([
   "foundation-models",
   "multimodal-learning",
@@ -88,22 +87,22 @@ function posterFile(value, maxBytes) {
   return { originalName, size };
 }
 
-export function validateSubmission(kind, body, { pdfMaxBytes = 5 * 1024 * 1024 } = {}) {
+export function validateSubmission(kind, body, { pdfMaxBytes = 5 * 1024 * 1024, conferenceDates = ["2026-11-27", "2026-11-28", "2026-11-29"] } = {}) {
   const common = commonFields(body);
   let details;
   let dedupeKey;
 
   if (kind === "conference") {
-    if (!Array.isArray(body.dates) || body.dates.length < 1 || body.dates.length > DATES.length) {
+    if (!Array.isArray(body.dates) || body.dates.length < 1 || body.dates.length > conferenceDates.length) {
       throw new HttpError(400, "VALIDATION_ERROR", "Select at least one attendance date.", { dates: "Select at least one date." });
     }
     const selectedDates = new Set(body.dates);
-    if (selectedDates.size !== body.dates.length || body.dates.some((date) => !DATES.includes(date))) {
+    if (selectedDates.size !== body.dates.length || body.dates.some((date) => !conferenceDates.includes(date))) {
       throw new HttpError(400, "VALIDATION_ERROR", "Attendance dates are invalid.", { dates: "Choose valid conference dates." });
     }
     details = {
       role: choice(body.role, "role", ROLES),
-      dates: DATES.filter((date) => selectedDates.has(date)),
+      dates: conferenceDates.filter((date) => selectedDates.has(date)),
     };
     dedupeKey = common.email;
   } else if (kind === "poster") {

@@ -5,7 +5,9 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { HttpError } from "./validation.js";
 
-const POSTER_ID = /^AIDP26-P-[0-9A-F]{12}$/u;
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
 
 function unlinkIfPresent(path) {
   try {
@@ -25,14 +27,17 @@ export async function discardRequestBody(request, maxBytes) {
 }
 
 export class PosterFileStorage {
-  constructor(dataDirectory) {
+  constructor(dataDirectory, { referencePrefix = "AIDP26" } = {}) {
     this.directory = join(dataDirectory, "uploads");
+    this.posterId = new RegExp(`^${escapeRegExp(referencePrefix)}-P-[0-9A-F]{12}$`, "u");
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     chmodSync(this.directory, 0o700);
+    const conflicting = readdirSync(this.directory).find((name) => name.endsWith(".pdf") && !this.posterId.test(name.slice(0, -4)));
+    if (conflicting) throw new Error(`Upload directory contains a file outside ${referencePrefix}`);
   }
 
   pathFor(id) {
-    if (!POSTER_ID.test(id)) throw new HttpError(404, "NOT_FOUND", "Not found.");
+    if (!this.posterId.test(id)) throw new HttpError(404, "NOT_FOUND", "Not found.");
     return join(this.directory, `${id}.pdf`);
   }
 
@@ -106,7 +111,7 @@ export class PosterFileStorage {
   cleanup(validIds, olderThanMs = 24 * 60 * 60 * 1000) {
     const cutoff = Date.now() - olderThanMs;
     for (const name of readdirSync(this.directory)) {
-      const isPoster = POSTER_ID.test(name.replace(/\.pdf$/u, ""));
+      const isPoster = this.posterId.test(name.replace(/\.pdf$/u, ""));
       const isTemporary = name.endsWith(".tmp");
       if (!isPoster && !isTemporary) continue;
       const id = name.split(".")[0];

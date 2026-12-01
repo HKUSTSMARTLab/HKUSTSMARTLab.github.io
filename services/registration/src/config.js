@@ -38,9 +38,54 @@ function parseList(value) {
 
 function parseDate(value, name) {
   if (!value) return null;
+  const match = value.match(/^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/u);
+  if (!match || !isIsoDate(match[1])) throw new Error(`${name} must be a valid ISO 8601 date`);
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) throw new Error(`${name} must be an ISO 8601 date`);
-  return { iso: new Date(timestamp).toISOString(), timestamp };
+  return { iso: new Date(timestamp).toISOString(), timestamp, date: match[1] };
+}
+
+function parseEventSlug(value, fallback) {
+  const slug = String(value || fallback).trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{1,31}$/u.test(slug)) {
+    throw new Error("EVENT_SLUG must contain 2-32 lowercase letters, numbers, or hyphens");
+  }
+  return slug;
+}
+
+function parseReferencePrefix(value, fallback) {
+  const prefix = String(value || fallback).trim().toUpperCase();
+  if (!/^[A-Z0-9]{3,12}$/u.test(prefix)) {
+    throw new Error("EVENT_REFERENCE_PREFIX must contain 3-12 uppercase letters or numbers");
+  }
+  return prefix;
+}
+
+function parseStaticSitePath(value, fallback) {
+  const path = String(value || fallback).trim().replace(/^\/+|\/+$/gu, "");
+  if (!path || path.split("/").some((part) => !part || part === "." || part === ".." || !/^[A-Za-z0-9._-]+$/u.test(part))) {
+    throw new Error("STATIC_SITE_PATH must be a safe repository-relative path");
+  }
+  return path;
+}
+
+function isIsoDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function isPlaceholder(value) {
+  return /(replace|example|change.?me|placeholder|your[-_ ]?(?:key|secret|token|id))/iu.test(String(value || ""));
+}
+
+function parseConferenceDates(value, fallback) {
+  const dates = parseList(value === undefined ? fallback.join(",") : value);
+  if (dates.length > 14 || new Set(dates).size !== dates.length || dates.some((date) => !isIsoDate(date)) || dates.some((date, index) => index > 0 && date <= dates[index - 1])) {
+    throw new Error("CONFERENCE_DATES must contain up to 14 unique ISO dates in ascending order");
+  }
+  return dates;
 }
 
 /** Load a small, dependency-free .env file without overriding process env vars. */
@@ -73,6 +118,59 @@ export function loadConfig(env = process.env) {
     throw new Error("NODE_ENV must be development, test, or production");
   }
   const production = nodeEnv === "production";
+  if (production) {
+    const required = ["EVENT_SLUG", "EVENT_NAME", "EVENT_REFERENCE_PREFIX", "STATIC_SITE_PATH", "DATA_DIR", "SERVE_STATIC", "REGISTRATION_OPEN", "POSTER_OPEN"];
+    const missing = required.filter((key) => env[key] === undefined || env[key] === "");
+    if (missing.length > 0) throw new Error(`Production requires explicit ${missing.join(", ")}`);
+  }
+  const eventSlug = parseEventSlug(env.EVENT_SLUG, "aidp2026");
+  const eventName = String(env.EVENT_NAME || "AIDP 2026").trim();
+  if (!eventName || eventName.length > 120 || /[\u0000-\u001F\u007F]/u.test(eventName)) {
+    throw new Error("EVENT_NAME must be 1-120 printable characters");
+  }
+  const referencePrefix = parseReferencePrefix(env.EVENT_REFERENCE_PREFIX, "AIDP26");
+  const staticSitePath = parseStaticSitePath(env.STATIC_SITE_PATH, "conference/aidp2026");
+  const edition = eventSlug.match(/^aidp(\d{4})$/u);
+  if (production && !edition) throw new Error("Production EVENT_SLUG must match aidpYYYY");
+  if (edition) {
+    const year = edition[1];
+    if (eventName !== `AIDP ${year}` || referencePrefix !== `AIDP${year.slice(-2)}` || staticSitePath !== `conference/${eventSlug}`) {
+      throw new Error(`Event identity mismatch: ${eventSlug} requires AIDP ${year}, AIDP${year.slice(-2)}, and conference/${eventSlug}`);
+    }
+  }
+  const conferenceDates = parseConferenceDates(env.CONFERENCE_DATES, eventSlug === "aidp2026" ? ["2026-11-27", "2026-11-28", "2026-11-29"] : []);
+  const defaultConferenceDeadline = eventSlug === "aidp2026" ? "2026-11-27T14:00:00+08:00" : "";
+  const defaultPosterDeadline = eventSlug === "aidp2026" ? "2026-11-18T23:59:59+08:00" : "";
+  const acceptanceNotification = env.ACCEPTANCE_NOTIFICATION_DATE || (eventSlug === "aidp2026" ? "2026-11-20" : "");
+  if (acceptanceNotification && !isIsoDate(acceptanceNotification)) {
+    throw new Error("ACCEPTANCE_NOTIFICATION_DATE must be an ISO date");
+  }
+  const conferenceDeadline = parseDate(env.CONFERENCE_DEADLINE || defaultConferenceDeadline, "CONFERENCE_DEADLINE");
+  const posterDeadline = parseDate(env.POSTER_DEADLINE || defaultPosterDeadline, "POSTER_DEADLINE");
+  if (edition) {
+    const year = edition[1];
+    const yearMatches = (date) => !date || date.slice(0, 4) === year;
+    if (conferenceDates.some((date) => !yearMatches(date)) || !yearMatches(acceptanceNotification) || !yearMatches(conferenceDeadline?.date) || !yearMatches(posterDeadline?.date)) {
+      throw new Error(`Event dates must match ${year}`);
+    }
+  }
+  const firstConferenceDate = conferenceDates.at(0) || null;
+  const lastConferenceDate = conferenceDates.at(-1) || null;
+  const posterDeadlineDate = posterDeadline?.date || null;
+  const conferenceDeadlineDate = conferenceDeadline?.date || null;
+  if (posterDeadlineDate && acceptanceNotification && posterDeadlineDate > acceptanceNotification) {
+    throw new Error("POSTER_DEADLINE must not be after ACCEPTANCE_NOTIFICATION_DATE");
+  }
+  if (acceptanceNotification && firstConferenceDate && acceptanceNotification > firstConferenceDate) {
+    throw new Error("ACCEPTANCE_NOTIFICATION_DATE must not be after the first conference date");
+  }
+  if (conferenceDeadlineDate && lastConferenceDate && conferenceDeadlineDate > lastConferenceDate) {
+    throw new Error("CONFERENCE_DEADLINE must not be after the last conference date");
+  }
+  const registrationOpen = parseBoolean(env.REGISTRATION_OPEN, true);
+  if (registrationOpen && conferenceDates.length < 1) {
+    throw new Error("CONFERENCE_DATES is required when REGISTRATION_OPEN=true");
+  }
   const turnstileEnabled = parseBoolean(env.TURNSTILE_ENABLED, true);
   const aliyunEnabled = parseBoolean(env.ALIYUN_CAPTCHA_ENABLED, false);
   const captchaProvider = env.CAPTCHA_PROVIDER || "auto";
@@ -109,10 +207,16 @@ export function loadConfig(env = process.env) {
   if (aliyunEnabled && (!env.ALIYUN_ACCESS_KEY_ID || !env.ALIYUN_ACCESS_KEY_SECRET)) {
     throw new Error("Aliyun Captcha requires RAM AccessKey credentials");
   }
+  if (production && aliyunEnabled && [env.ALIYUN_CAPTCHA_PREFIX, env.ALIYUN_CAPTCHA_SCENE_ID, env.ALIYUN_ACCESS_KEY_ID, env.ALIYUN_ACCESS_KEY_SECRET].some(isPlaceholder)) {
+    throw new Error("Production refuses placeholder Aliyun credentials");
+  }
 
   const turnstileTestKeys = TURNSTILE_TEST_KEYS.has(env.TURNSTILE_SITE_KEY) || TURNSTILE_TEST_KEYS.has(env.TURNSTILE_SECRET_KEY);
   if (production && turnstileEnabled && turnstileTestKeys) {
     throw new Error("Production refuses Cloudflare Turnstile test keys");
+  }
+  if (production && turnstileEnabled && (isPlaceholder(env.TURNSTILE_SITE_KEY) || isPlaceholder(env.TURNSTILE_SECRET_KEY))) {
+    throw new Error("Production refuses placeholder Turnstile credentials");
   }
   const turnstileHostnames = parseList(env.TURNSTILE_EXPECTED_HOSTNAMES).map((host) => host.toLowerCase());
   if (production && turnstileEnabled && turnstileHostnames.length === 0) {
@@ -120,8 +224,8 @@ export function loadConfig(env = process.env) {
   }
 
   const adminToken = env.ADMIN_API_TOKEN || "";
-  if (production && (adminToken.length < 32 || adminToken === EXAMPLE_ADMIN_TOKEN)) {
-    throw new Error("Production requires a unique ADMIN_API_TOKEN of at least 32 characters");
+  if (production && (adminToken.length < 64 || adminToken === EXAMPLE_ADMIN_TOKEN || isPlaceholder(adminToken))) {
+    throw new Error("Production requires a unique ADMIN_API_TOKEN of at least 32 random bytes");
   }
 
   const allowedOrigins = parseList(env.ALLOWED_ORIGINS || [
@@ -149,6 +253,13 @@ export function loadConfig(env = process.env) {
   }
 
   return {
+    eventSlug,
+    eventName,
+    referencePrefix,
+    staticSitePath,
+    dataDirectory: env.DATA_DIR || "",
+    conferenceDates,
+    acceptanceNotification: acceptanceNotification || null,
     nodeEnv,
     production,
     host: env.HOST || "127.0.0.1",
@@ -166,10 +277,10 @@ export function loadConfig(env = process.env) {
     pdfMaxBytes: parseInteger(env.PDF_MAX_BYTES, 5 * 1024 * 1024, { min: 1024, max: 5 * 1024 * 1024 }),
     uploadTokenTtlMs: parseInteger(env.UPLOAD_TOKEN_TTL_MS, 15 * 60 * 1000, { min: 60000, max: 3600000 }),
     requestTimeoutMs: parseInteger(env.REQUEST_TIMEOUT_MS, 120000, { min: 15000, max: 180000 }),
-    registrationOpen: parseBoolean(env.REGISTRATION_OPEN, true),
+    registrationOpen,
     posterOpen: parseBoolean(env.POSTER_OPEN, true),
-    conferenceDeadline: parseDate(env.CONFERENCE_DEADLINE || "2026-11-27T14:00:00+08:00", "CONFERENCE_DEADLINE"),
-    posterDeadline: parseDate(env.POSTER_DEADLINE || "2026-11-18T23:59:59+08:00", "POSTER_DEADLINE"),
+    conferenceDeadline,
+    posterDeadline,
     captchaProvider,
     turnstile: {
       enabled: turnstileEnabled,
