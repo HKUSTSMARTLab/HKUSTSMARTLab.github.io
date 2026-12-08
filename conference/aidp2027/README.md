@@ -7,9 +7,8 @@ The homepage includes a **Conference heritage** section with a photo carousel fr
 ## Current status
 
 - Site layout, responsive navigation, and core pages are in place.
-- Pre-arrival information follows the 2026 guidance except weather and venue-specific travel arrangements, which remain TBD.
-- Dates, venue, contact address, leadership, and organizing units remain TBD.
-- Speakers, scientific programme, registration and poster workflows, programme booklet, and webinar policy remain TBD.
+- Tentative dates (29-31 October 2027), venue (IAS LT, HKUST), themes, programme outline, and proposed organising committee are on the site.
+- Contact address, speakers, session timings and chairs, weather, accommodation, booklet, and webinar policy remain TBD.
 - Registration and poster submission stay closed until privacy, CAPTCHA, retention, deadlines, and organizer workflows are approved.
 
 ## Before publication
