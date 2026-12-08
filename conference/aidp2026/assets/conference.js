@@ -43,3 +43,22 @@
     }
   });
 })();
+
+/* Fetch the other navigation pages in the background so switching feels faster. */
+(function () {
+  var connection = navigator.connection;
+  if (connection && connection.saveData) {
+    return;
+  }
+  window.addEventListener("load", function () {
+    Array.prototype.forEach.call(document.querySelectorAll("#site-nav a[href]"), function (anchor) {
+      if (anchor.origin !== location.origin || anchor.pathname === location.pathname) {
+        return;
+      }
+      var hint = document.createElement("link");
+      hint.rel = "prefetch";
+      hint.href = anchor.href;
+      document.head.appendChild(hint);
+    });
+  });
+})();
