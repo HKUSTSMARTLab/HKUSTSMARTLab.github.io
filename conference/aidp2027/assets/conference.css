@@ -3051,8 +3051,8 @@ button {
 .venue-intro__location p { margin: 0; line-height: 1.7; }
 .venue-intro__location .venue-intro__dates { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); }
 .venue-intro__about p { margin: 0 0 14px; line-height: 1.7; }
-.venue-photo { margin-top: 30px; padding: 14px; border-radius: 8px; background: var(--soft); }
-.venue-photo img { display: block; width: 100%; height: auto; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); }
+.venue-photo { display: block; max-width: 420px; margin-top: 18px; }
+.venue-photo img { display: block; width: 100%; height: auto; border-radius: 8px; }
 .map-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; }
 .map-card { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); transition: transform 0.2s ease, box-shadow 0.2s ease; }
 .map-card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.13); }
